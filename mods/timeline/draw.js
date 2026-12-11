@@ -105,6 +105,8 @@ function placeholder(app, t, s) {
 
 function timelineView(app, t, s) {
   const waiting = placeholder(app, t, s);
+  const shown = waiting === null ? app.detailShown() : null;
+  if (shown !== null) return detailsView(app, t, s, shown);
   return v_flex().id("timeline-scroll").flex_1().min_h(0).overflow_y_scrollbar()
     .children(waiting !== null ? [waiting] : [card(app, t, s), rail(app, t, s)]);
 }
@@ -205,7 +207,8 @@ function taskLines(app, t, s, live) {
     : task.done ? icon("check", 13, t.ansi2)
     : div().size(8).rounded(4).border(1).border_color(t.muted));
   const textOf = (at) => rows.find((r) => r.kind === "you" && r.at === at)?.text ?? "";
-  const line = (id, mark, title, ink, at, tip) => h_flex().id(id).gap(8).items_center().min_w(0).tooltip(tip)
+  const line = (id, mark, title, ink, at, tip, open = null) => h_flex().id(id).gap(8).items_center().min_w(0).tooltip(tip)
+    .when(open !== null, (el) => el.cursor_pointer().rounded(4).hover((h) => h.bg(t.hover)).on_click((_e, cx) => open(cx)))
     .child(div().w(14).flex_none().flex().items_center().justify_center().child(mark))
     .child(div().flex_1().min_w(0).truncate().text_color(ink).child(title))
     .child(div().flex_none().text_size(small(s)).text_color(t.dim).child(clock(at)));
@@ -223,8 +226,8 @@ function taskLines(app, t, s, live) {
   for (const task of picked) {
     const n = task.prompts.length;
     const first = flat(textOf(task.first));
-    const tip = `${n} ${n === 1 ? "prompt" : "prompts"}, ${clock(task.first)}${task.last !== task.first ? `–${clock(task.last)}` : ""}${first === "" ? "" : `: "${clip(first, 48)}"`}`;
-    out.push(line(`task-${task.id}`, markOf(task), task.title, task.done && task !== now ? t.muted : t.foreground, task.last, tip));
+    const tip = `${n} ${n === 1 ? "prompt" : "prompts"}, ${clock(task.first)}${task.last !== task.first ? `–${clock(task.last)}` : ""}${first === "" ? "" : `: "${clip(first, 48)}"`}. Click for its details.`;
+    out.push(line(`task-${task.id}`, markOf(task), task.title, task.done && task !== now ? t.muted : t.foreground, task.last, tip, (cx) => app.openTask(task.id, cx)));
   }
   const hidden = ledger.list.length - picked.length;
   if (hidden > 0 || app.tasksOpen) {
@@ -235,6 +238,125 @@ function taskLines(app, t, s, live) {
   }
   return h_flex().gap(10).items_start().child(badge(t, "tasks", t.ansi4, "Tasks in this session: what you asked for, and which are done. Shift-R sorts the prompts into tasks again from scratch."))
     .child(v_flex().flex_1().min_w(0).gap(4).pt(3).children(out));
+}
+
+/* ---- a task's details ---- */
+
+/** A section of the details: a small heading, what it says, and the source of it when that matters. */
+const section = (t, s, title, source, body) => v_flex().gap(6)
+  .child(h_flex().gap(8).items_baseline()
+    .child(div().text_size(small(s)).text_color(t.muted).child(title.toUpperCase()))
+    .when(source !== null, (el) => el.child(div().text_size(small(s)).text_color(t.dim).child(source))))
+  .children(body);
+
+/** A link-like word in the details. */
+const action = (t, s, id, label, onClick) => div().id(id).flex_none().cursor_pointer().text_size(small(s)).text_color(t.accent)
+  .hover((el) => el.opacity(0.8)).on_click((_e, cx) => onClick(cx)).child(label);
+
+/** One line of the evidence: its mark, what it is, the detail, and when. */
+const evidenceLine = (t, s, mark, text, detail, at) => h_flex().gap(8).items_start().min_w(0)
+  .child(div().w(14).pt(3).flex_none().flex().justify_center().child(mark))
+  .child(v_flex().flex_1().min_w(0)
+    .child(div().min_w(0).truncate().child(text))
+    .when(detail !== "", (el) => el.child(div().min_w(0).truncate().text_size(small(s)).text_color(t.dim).child(detail))))
+  .child(div().flex_none().text_size(small(s)).text_color(t.dim).child(clock(at)));
+
+/**
+ * A task clicked on the card, in place of the card and the timeline: what was asked, the model's account of what was
+ * done and the decisions taken, and the evidence, from what ran rather than from anyone's account. Nothing here says the
+ * work was verified: a check is shown with what its runner reported, and an edit after the last check that passed is
+ * called out.
+ */
+function detailsView(app, t, s, shown) {
+  const { task, index, count, segments, written, fresh, writing, state } = shown;
+  const rows = app.model().rows;
+  const now = current(app.ledger, rows);
+  const n = task.prompts.length;
+  const step = (id, name, by, enabled) => div().id(id).p(4).rounded(5).flex_none()
+    .when(enabled, (el) => el.cursor_pointer().hover((h) => h.bg(t.hover)).on_click((_e, cx) => app.stepTask(by, cx)))
+    .child(icon(name, 13, enabled ? t.muted : tint(t.dim, "60")));
+  const bar = h_flex().flex_none().px(12).py(6).gap(6).items_center().border_b(1).border_color(t.border)
+    .child(h_flex().id("details-back").gap(6).px(6).py(2).rounded(5).cursor_pointer().items_center().text_color(t.muted)
+      .hover((el) => el.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => app.closeTask(cx))
+      .child(icon("arrow-left", 12, t.muted)).child("Tasks"))
+    .child(div().flex_1())
+    .child(div().text_size(small(s)).text_color(t.dim).child(`${index + 1} of ${count}`))
+    .child(step("details-older", "arrow-left", -1, index > 0))
+    .child(step("details-newer", "arrow-right", 1, index < count - 1));
+
+  const mark = task.id === now?.id ? icon("activity", 15, t.ansi3) : task.done ? icon("check", 15, t.ansi2) : div().size(10).rounded(5).border(1).border_color(t.muted);
+  const when = `${clock(task.first)}${task.last !== task.first ? `–${clock(task.last)}` : ""}`;
+  const head = v_flex().gap(4)
+    .child(h_flex().gap(10).items_center().child(div().w(16).flex().justify_center().child(mark)).child(div().flex_1().min_w(0).text_size(s + 3).child(task.title)))
+    .child(h_flex().pl(26).gap(8).items_center().text_size(small(s)).text_color(t.dim)
+      .child(`${n} ${n === 1 ? "prompt" : "prompts"} · ${when} · ${task.done ? "done" : "open"}`)
+      .child(action(t, s, "details-mark", task.done ? "Mark open" : "Mark done", (cx) => app.markTask(task.id, !task.done, cx))));
+
+  const asked = task.prompts.map((at, i) => {
+    const text = rows.find((r) => r.kind === "you" && r.at === at)?.text ?? "";
+    return h_flex().id(`asked-${i}`).gap(8).items_start().min_w(0)
+      .child(div().w(38).flex_none().text_size(small(s)).text_color(t.dim).pt(1).child(clock(at)))
+      .child(div().flex_1().min_w(0).child(text === "" ? "(a prompt from before the part of the transcript read)" : clip(plain(text), 420)));
+  });
+
+  // The account: the model's, kept until the task changes; written by itself once the task is settled, else on asking.
+  const did = [];
+  if (written !== null) did.push(div().child(written.did));
+  const later = written === null ? 0 : n - written.prompts.length;
+  const note = writing ? ["Sonnet is writing this…", t.dim]
+    : state.writeError !== null ? [`It was not written: ${state.writeError}`, t.ansi1]
+    : written === null ? ["Written when the task is finished, or now:", t.dim]
+    : fresh ? [`Sonnet · ${clock(written.at)}`, t.dim]
+    : [`Sonnet · ${clock(written.at)}, before the task's latest ${later <= 0 ? "change" : `${later} ${later === 1 ? "prompt" : "prompts"}`}`, t.ansi3];
+  did.push(h_flex().gap(8).items_center().text_size(small(s)).text_color(note[1]).child(note[0])
+    .when(!writing && !state.reading && (written === null || !fresh || state.writeError !== null),
+      (el) => el.child(action(t, s, "details-write", written === null ? "Write now" : "Write again", (cx) => app.writeNow(cx)))));
+  const decisions = written === null ? [] : written.decisions.map((d, i) => h_flex().id(`decision-${i}`).gap(8).items_start().min_w(0)
+    .child(div().w(14).flex_none().pt(1).text_color(t.dim).child("·"))
+    .child(div().flex_1().min_w(0).child(d.text))
+    .child(div().flex_none().text_size(small(s)).text_color(t.dim).child(clock(d.at))));
+
+  const proof = [];
+  const ev = state.evidence;
+  if (state.error !== null) proof.push(div().text_color(t.ansi1).child(state.error));
+  else if (ev === null) proof.push(div().text_color(t.dim).child("Reading the transcript…"));
+  else {
+    const ring = (color) => div().size(8).rounded(4).border(1).border_color(color);
+    for (const [i, item] of ev.items.entries()) {
+      if (item.kind === "check") {
+        const m = item.status === "passed" ? icon("check", 12, t.ansi2) : item.status === "failed" ? icon("close", 12, t.ansi1) : ring(t.dim);
+        const said = item.status === "ran" ? (item.detail === "" ? "ran; its output says neither pass nor fail" : `ran: ${item.detail}`) : item.detail;
+        proof.push(evidenceLine(t, s, m, item.label, said, item.at).id(`check-${i}`));
+      } else {
+        proof.push(evidenceLine(t, s, icon("arrow-right", 12, t.ansi5), `Handed to ${item.agent}`, item.report === null ? "no report back yet" : item.report === "" ? "reported back" : item.report, item.at).id(`handoff-${i}`));
+      }
+    }
+    if (!ev.checked) proof.push(div().text_color(t.ansi3).child("No test or check found in this task's commands."));
+    if (ev.editedAfter !== null) {
+      proof.push(div().text_color(t.ansi3).child(`${ev.editedAfter.files.join(", ")} edited at ${clock(ev.editedAfter.at)}, after the last check that passed.`));
+    }
+    const shots = rows.filter((r) => r.kind === "shot" && segments.some((g) => g.from <= r.at && r.at < g.to)).map((r) => r.shot);
+    if (shots.length > 0) {
+      proof.push(h_flex().gap(6).flex_wrap().children(shots.map((shot) => div().id(`detail-shot-${shot.name}`).cursor_pointer().rounded(6).tooltip(shot.title)
+        .hover((el) => el.opacity(0.85)).on_click((_e, cx) => app.openShot(shot, shots, cx)).child(picture(t, shot, 120, 76)))));
+    }
+    proof.push(ev.commits.length === 0 ? div().text_color(t.dim).child("No commits found: none of this task's commands named one made in its time.")
+      : v_flex().gap(3).children(ev.commits.map((c) => h_flex().id(`commit-${c.hash}`).gap(8).min_w(0)
+        .child(div().flex_none().text_color(t.ansi4).child(c.hash))
+        .child(div().flex_1().min_w(0).truncate().child(c.subject))
+        .child(div().flex_none().text_size(small(s)).text_color(t.dim).child(clock(c.at))))));
+    if (ev.files.length > 0) proof.push(div().text_size(small(s)).text_color(t.dim).child(`Files edited: ${ev.files.join(", ")}`));
+  }
+
+  return v_flex().flex_1().min_h(0)
+    .child(bar)
+    .child(v_flex().id("details-scroll").flex_1().min_h(0).overflow_y_scrollbar().px(18).py(14).gap(18)
+      .child(head)
+      .child(section(t, s, "Asked", null, asked))
+      .child(section(t, s, "What was done", null, did))
+      .when(decisions.length > 0, (el) => el.child(section(t, s, "Decisions", null, decisions)))
+      .child(section(t, s, "Evidence", "from the transcript", proof))
+      .child(div().text_size(small(s)).text_color(t.dim).child("Placed by time: work from after the next prompt lands on a later task, apart from reports from other agents.")));
 }
 
 /* ---- the timeline ---- */

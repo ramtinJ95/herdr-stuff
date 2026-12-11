@@ -6,9 +6,11 @@ import { View } from "gpui-kit";
 import { agents, checking, focused, nextCommand, openOverlay, panes, props, run, settings, spaces, window } from "herdr";
 import { addLines, build, linksOf, refsOf } from "./transcript.js";
 import { slices } from "./timeline.js";
-import { due, parseCard, promptFor } from "./card.js";
-import { askModel, listShots, locate, projectAt, readFrom } from "./source.js";
-import { current, emptyLedger, mergeTasks, unfiled } from "./tasks.js";
+import { SCHEMA, due, parseCard, promptFor } from "./card.js";
+import { askModel, commitsNamed, listShots, locate, projectAt, readDetail, readFrom } from "./source.js";
+import { current, emptyLedger, mergeTasks, setDone, unfiled } from "./tasks.js";
+import { commitsOf, evidence, recordsOf, segmentsOf } from "./evidence.js";
+import { DETAIL_SCHEMA, detailPrompt, parseDetail, turnsOf } from "./details.js";
 import { drawPane } from "./draw.js";
 import { Compare } from "./compare.js";
 
@@ -22,7 +24,7 @@ const RETRY_MS = 5 * 60_000;
 const IDLE_REWRITE_MS = 5 * 60_000;
 const PAGE = 120;
 const SCALE = { min: 11, max: 17, base: 13 };
-const KEYS = { 1: "timeline", 2: "shots", r: "summarize", "shift-r": "rebuild", c: "compare", escape: "clear", q: "close", "-": "smaller", "=": "bigger", "+": "bigger", "shift-=": "bigger" };
+const KEYS = { 1: "timeline", 2: "shots", r: "summarize", "shift-r": "rebuild", c: "compare", escape: "clear", q: "close", "-": "smaller", "=": "bigger", "+": "bigger", "shift-=": "bigger", left: "older-task", right: "newer-task" };
 const COMMANDS = new Set(["timeline", "shots", "summarize", "compare", "clear", "close"]);
 
 /** What the compare dialog needs of a shot: props are stored, so not the whole listing. */
@@ -76,6 +78,14 @@ export default class Timeline extends View {
     this.ledger = emptyLedger();
     /** Whether the card lists every task, not only the latest few. */
     this.tasksOpen = false;
+    /**
+     * The task whose details are open in place of the timeline, or null: its evidence once read (or why it was not),
+     * whether it is being read, and why the account was not written.
+     * @type {{ id: string, evidence: any, error: string | null, reading: boolean, writeError: string | null } | null}
+     */
+    this.detail = null;
+    /** The accounts being written, by where they are kept, each with its request: the one whose answer counts. */
+    this.writes = new Map();
     this.view = "timeline";
     this.open = new Set();
     this.picked = [];
@@ -228,6 +238,7 @@ export default class Timeline extends View {
     this.card = path === null ? null : stored(`card:${path}`);
     this.ledger = (path === null ? null : stored(`tasks:${path}`)) ?? emptyLedger();
     this.tasksOpen = false;
+    this.detail = null;
     this.cardState = { running: false, error: null, failedAt: 0 };
     this.cardAsk = null;
   }
@@ -317,7 +328,7 @@ export default class Timeline extends View {
     cx.spawn(async (cx) => {
       let reply, error = null;
       try {
-        reply = parseCard(await askModel(prompt), { prompts: m.prompts, now: Date.now(), links: m.links });
+        reply = parseCard(await askModel(prompt, SCHEMA), { prompts: m.prompts, now: Date.now(), links: m.links });
       } catch (e) {
         error = errorText(e);
       }
@@ -342,7 +353,9 @@ export default class Timeline extends View {
       case "summarize": return this.summarize(cx, true);
       case "rebuild": return this.rebuildTasks(cx);
       case "compare": return this.openPicked(cx);
-      case "clear": return this.clearPicks(cx);
+      case "clear": return this.detail !== null ? this.closeTask(cx) : this.clearPicks(cx);
+      case "older-task": return this.stepTask(-1, cx);
+      case "newer-task": return this.stepTask(1, cx);
       case "close": return this.closePane();
       case "smaller": return this.zoom(-1, cx);
       case "bigger": return this.zoom(1, cx);
@@ -393,6 +406,142 @@ export default class Timeline extends View {
   tasks() {
     const rows = this.model().rows;
     return { ledger: this.ledger, pending: unfiled(this.ledger, rows), rows };
+  }
+
+  /* ---- a task's details ---- */
+
+  /**
+   * The stretches a task was worked in: from each of its prompts to the next prompt sent. The prompts are those read
+   * and those the task list holds, so an old task ends at its next prompt even when that is out of the rows read.
+   */
+  segments(task) {
+    const all = [...this.model().rows.filter((r) => r.kind === "you").map((r) => r.at), ...this.ledger.list.flatMap((t) => t.prompts)];
+    return segmentsOf(task.prompts, all, Date.now());
+  }
+
+  /** The task whose details are open, where it is in the list (oldest first), and its stored account. */
+  detailShown() {
+    if (this.detail === null) return null;
+    const list = this.ledger.list;
+    const index = list.findIndex((t) => t.id === this.detail.id);
+    if (index === -1) return null;
+    const task = list[index];
+    const key = this.detailKey(task);
+    const written = stored(key);
+    return { task, index, count: list.length, segments: this.segments(task), written, fresh: this.fresh(task, written), writing: this.writes.has(key), state: this.detail };
+  }
+
+  /**
+   * Where a task's account is kept: by its first prompt, which no other task has, rather than its id, which a list
+   * filed again from scratch (Shift-R) gives to another task.
+   */
+  detailKey(task) {
+    return `detail:${this.source?.path}:${task.first}`;
+  }
+
+  /** Whether an account was written of the task as it is now: the same prompts, and done or not as then. */
+  fresh(task, written) {
+    return Array.isArray(written?.prompts) && written.prompts.join() === task.prompts.join() && written.done === task.done;
+  }
+
+  /** A task clicked on the card: its details in place of the timeline, its evidence read from the transcript. */
+  openTask(id, cx) {
+    if (this.source?.path == null) return;
+    this.detail = { id, evidence: null, error: null, reading: false, writeError: null };
+    this.readEvidence(cx, "auto");
+    cx.notify();
+  }
+
+  closeTask(cx) {
+    this.detail = null;
+    cx.notify();
+  }
+
+  /** ← and →: the task before or after in the list. */
+  stepTask(by, cx) {
+    if (this.detail === null) return;
+    const list = this.ledger.list;
+    const next = list[list.findIndex((t) => t.id === this.detail.id) + by];
+    if (next !== undefined) this.openTask(next.id, cx);
+  }
+
+  /** "Write now" and "Write again": the evidence read again, since the task may have gone on, then the account written. */
+  writeNow(cx) {
+    this.readEvidence(cx, "now");
+  }
+
+  /**
+   * Reads what ran while the task was worked on, then asks git which of the hashes it named are commits made then.
+   * Then the account is written when asked (`now`), or (`auto`) if there is none of the task as it is and the task is
+   * settled: done, not the one in hand, or the agent stopped. One still in progress waits to be asked, or it would be
+   * written again each prompt.
+   * @param {"auto" | "now"} write
+   */
+  readEvidence(cx, write) {
+    const shown = this.detailShown();
+    if (shown === null || shown.state.reading) return;
+    const { task, segments } = shown;
+    const detail = this.detail;
+    const path = this.source.path;
+    const { machine } = this;
+    const cwd = this.source.cwd;
+    detail.reading = true;
+    cx.spawn(async (cx) => {
+      let ev = null, error = null;
+      try {
+        const records = (await readDetail(path, segments, machine)).flatMap(recordsOf);
+        const found = evidence(records, segments);
+        ev = { ...found, commits: commitsOf(await commitsNamed(cwd, found.hashes, machine), segments) };
+      } catch (e) {
+        error = errorText(e);
+      }
+      detail.reading = false;
+      if (this.detail !== detail) return;
+      detail.evidence = ev ?? detail.evidence;
+      detail.error = error;
+      const status = this.pickAgent()?.status;
+      const settled = task.done || current(this.ledger, this.model().rows)?.id !== task.id || status === "idle" || status === "done";
+      if (ev !== null && (write === "now" || (settled && !this.fresh(task, stored(this.detailKey(task)))))) this.writeDetail(cx);
+      cx.notify();
+    });
+  }
+
+  /**
+   * Has the model write the open task's account: what was done and the decisions taken, from its prompts, its turns
+   * and the evidence just read. One account of a task is written at a time, so an older answer never replaces a newer.
+   */
+  writeDetail(cx) {
+    const shown = this.detailShown();
+    if (shown === null || shown.writing || shown.state.evidence === null) return;
+    const { task, segments, state } = shown;
+    const rows = this.model().rows;
+    const turns = turnsOf(rows, segments);
+    const prompts = task.prompts.map((at) => ({ at, text: rows.find((r) => r.kind === "you" && r.at === at)?.text ?? "" }));
+    const prompt = detailPrompt({ title: task.title, prompts, turns, evidence: state.evidence, commits: state.evidence.commits });
+    const key = this.detailKey(task);
+    const ask = {};
+    this.writes.set(key, ask);
+    state.writeError = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const written = parseDetail(await askModel(prompt, DETAIL_SCHEMA), { turns, prompts: task.prompts, done: task.done, now: Date.now() });
+        if (this.writes.get(key) === ask) localStorage.setItem(key, JSON.stringify(written));
+      } catch (e) {
+        if (this.detail === state) state.writeError = errorText(e);
+      }
+      if (this.writes.get(key) === ask) this.writes.delete(key);
+      cx.notify();
+    });
+  }
+
+  /** "Mark done" and "Mark open": the person's word on a task, kept until it gets prompts again (tasks.js). */
+  markTask(id, done, cx) {
+    const path = this.source?.path ?? null;
+    if (path === null) return;
+    this.ledger = setDone(this.ledger, id, done);
+    localStorage.setItem(`tasks:${path}`, JSON.stringify(this.ledger));
+    cx.notify();
   }
 
   toggle(key, cx) {

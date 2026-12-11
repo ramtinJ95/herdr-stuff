@@ -3,7 +3,7 @@
 // storage); the model that writes the card only files the prompts it has not seen yet into it, so the list never
 // reshuffles and outlives the part of the conversation the model reads. Pure, so Node tests it.
 
-/** @typedef {{ id: string, title: string, done: boolean, first: number, last: number, prompts: number[] }} Task (prompts: their times) */
+/** @typedef {{ id: string, title: string, done: boolean, first: number, last: number, prompts: number[], pinned?: boolean }} Task (prompts: their times; pinned: done set by the person) */
 /** @typedef {{ next: number, through: number, list: Task[] }} Ledger (through: the newest prompt filed, by time) */
 /** @typedef {{ id: string, title: string, done: boolean, prompts: number[] }} Entry (prompts: numbers of the offered prompts, from 1) */
 
@@ -47,6 +47,7 @@ export function sections(ledger, offered, clock) {
  * forever. An entry with a listed task's id adds its prompts to that task and
  * says whether it is done; any other entry is a new task, kept only when it has prompts, so the model cannot invent
  * work. Each offered prompt goes to the first entry that names it. A listed task is renamed only when it got prompts.
+ * A task the person marked open or done keeps that mark until it gets prompts of its own again.
  * @param {Ledger} ledger @param {Entry[]} entries @param {{ at: number, text: string }[]} offered @returns {Ledger}
  */
 export function mergeTasks(ledger, entries, offered) {
@@ -65,7 +66,8 @@ export function mergeTasks(ledger, entries, offered) {
     const title = clip(flat(String(e?.title ?? "")), TITLE);
     const task = list.find((t) => t.id === e?.id);
     if (task !== undefined) {
-      if (typeof e.done === "boolean") task.done = e.done;
+      if (ats.length > 0) delete task.pinned;
+      if (typeof e.done === "boolean" && task.pinned !== true) task.done = e.done;
       if (ats.length === 0) continue;
       task.prompts = [...task.prompts, ...ats].sort((a, b) => a - b);
       task.first = task.prompts[0];
@@ -81,6 +83,11 @@ export function mergeTasks(ledger, entries, offered) {
   for (const t of fresh.sort((a, b) => a.first - b.first)) list.push({ id: `t${next++}`, ...t });
   const through = offered.reduce((m, r) => Math.max(m, r.at), ledger.through);
   return { next, through, list: list.slice(-KEPT) };
+}
+
+/** The list with a task marked open or done by the person, which the model's rewrites leave until it gets prompts again. */
+export function setDone(ledger, id, done) {
+  return { ...ledger, list: ledger.list.map((t) => (t.id === id ? { ...t, done, pinned: true } : t)) };
 }
 
 /** The task the newest prompt went to, or null when it is not filed yet (or there is none). */

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { current, emptyLedger, mergeTasks, sections, unfiled } from "./tasks.js";
+import { current, emptyLedger, mergeTasks, sections, setDone, unfiled } from "./tasks.js";
 
 const you = (at, text) => ({ kind: "you", at, text });
 const clock = (t) => `t${t}`;
@@ -44,4 +44,16 @@ test("a first run's every prompt can become a task of its own", () => {
   const offered = Array.from({ length: 60 }, (_, i) => you(i + 1, `p${i + 1}`));
   const entries = offered.map((_, i) => ({ id: "", title: `T${i + 1}`, done: true, prompts: [i + 1] }));
   assert.equal(mergeTasks(emptyLedger(), entries, offered).list.length, 60);
+});
+
+test("a task the person marked keeps the mark until it gets prompts again", () => {
+  const offered = [you(1, "Build the plugin")];
+  let ledger = setDone(mergeTasks(emptyLedger(), [{ id: "", title: "Build", done: false, prompts: [1] }], offered), "t1", true);
+  assert.equal(ledger.list[0].done, true);
+  // A rewrite that only says it is open again does not undo the person's mark.
+  ledger = mergeTasks(ledger, [{ id: "t1", title: "Build", done: false, prompts: [] }], []);
+  assert.equal(ledger.list[0].done, true);
+  // A follow-up filed into it does: the model's word counts again.
+  ledger = mergeTasks(ledger, [{ id: "t1", title: "Build", done: false, prompts: [1] }], [you(5, "make it smaller")]);
+  assert.deepEqual([ledger.list[0].done, ledger.list[0].pinned, ledger.list[0].prompts], [false, undefined, [1, 5]]);
 });

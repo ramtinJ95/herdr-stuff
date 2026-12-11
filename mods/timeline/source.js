@@ -2,8 +2,7 @@
 // their notes, and the model's card. Every call says what went wrong by throwing; main.js shows it in the pane.
 
 import { appHome, exec, hc, home, readTextFile, terminals } from "herdr";
-import { CACHE, GIT, LIST, LOCATE, READ } from "./scripts.js";
-import { SCHEMA } from "./card.js";
+import { CACHE, COMMITS, DETAIL, GIT, LIST, LOCATE, READ } from "./scripts.js";
 import { IMAGE, cachedName, parseListing, projectOf, repoOf, shotsOf, sizeOf } from "./shots.js";
 
 /** Where shots are copied for Herdr to draw: `image()` takes paths inside the app's folder. */
@@ -43,6 +42,28 @@ export async function readFrom(path, offset, machine) {
   const lines = (cut === -1 ? rest : rest.slice(0, cut)).filter((l) => l !== "");
   const named = cut === -1 ? [] : rest.slice(cut + 1).filter((l) => l !== "").map((p) => p.split("/").at(-1));
   return { size: Number(size), lines, named };
+}
+
+/** How long after a stretch of a task a command's result is still read: one that ran long, or was answered mid-turn. */
+const LATE_MS = 30 * 60_000;
+
+/**
+ * The transcript lines a task's evidence is read from (evidence.js), from the stretches it was worked in.
+ * @param {{ from: number, to: number }[]} segments
+ */
+export async function readDetail(path, segments, machine) {
+  const iso = (ms) => new Date(ms).toISOString();
+  const r = await sh(DETAIL, [path, ...segments.flatMap((s) => [iso(s.from), iso(s.to + LATE_MS)])], machine, 60_000);
+  if (r.code !== 0) throw failed("Could not read the task's evidence", r);
+  return r.stdout.split("\n").filter((l) => l !== "");
+}
+
+/** Which of some words name commits in the repository at `cwd`, as COMMITS prints them ("" when none). */
+export async function commitsNamed(cwd, hashes, machine) {
+  if (hashes.length === 0) return "";
+  const r = await sh(COMMITS, [cwd, ...hashes], machine);
+  if (r.code !== 0) throw failed("Could not ask git for the task's commits", r);
+  return r.stdout;
 }
 
 /** The project a folder belongs to (its repository's name, null for no folder) and its GitHub `owner/name`, or null. */
@@ -86,18 +107,19 @@ export async function listShots(project, known) {
   });
 }
 
-/** The model that writes the card. Pinned rather than the `sonnet` alias, so a new release does not change the card unasked. */
+/** The model that writes the card and the tasks' details. Pinned rather than the `sonnet` alias, so a new release does not change the card unasked. */
 export const MODEL = "claude-sonnet-5-5";
 
 /**
- * The model's card for a prompt, as `claude -p` prints it. It runs in a folder of its own, with no settings, hooks,
- * plugins, MCP servers or tools of the person's, and saves no session: it is not one of their conversations.
+ * The model's reply to a prompt in the shape of `schema`, as `claude -p` prints it. It runs in a folder of its own,
+ * with no settings, hooks, plugins, MCP servers or tools of the person's, and saves no session: it is not one of their
+ * conversations.
  */
-export async function askModel(prompt) {
+export async function askModel(prompt, schema) {
   const cwd = `${appHome()}/.timeline/card`;
   await exec("mkdir", ["-p", cwd]);
   const r = await exec("claude", [
-    "-p", prompt, "--model", MODEL, "--output-format", "json", "--json-schema", JSON.stringify(SCHEMA),
+    "-p", prompt, "--model", MODEL, "--output-format", "json", "--json-schema", JSON.stringify(schema),
     "--no-session-persistence", "--setting-sources", "", "--strict-mcp-config", "--tools", "", "--disable-slash-commands",
   ], { cwd, timeout: 120_000 });
   if (r.code !== 0 && r.stdout.trim() === "") throw failed("claude -p failed", r);
