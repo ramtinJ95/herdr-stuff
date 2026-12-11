@@ -24,11 +24,10 @@ You need the Herdr app, Claude Code logged in (`claude -p` works in your shell),
    ln -s "$PWD/herdr-stuff/mods/timeline" ~/.config/herdr-app/mods/timeline
    ```
 
-2. Add its two keys to the `global` section of `~/.config/herdr-app/keys.json`, keeping any key you already use:
+2. Add its key to the `global` section of `~/.config/herdr-app/keys.json`, keeping any key you already use:
 
    ```json
-   "ctrl-f i": { "command": "pane.split", "args": { "direction": "right", "mod": "timeline" } },
-   "ctrl-f shift-i": "timeline.close"
+   "ctrl-f i": "mod.open:timeline"
    ```
 
 3. Have your agent save its screenshots where the pane finds them. Add this to your `~/.claude/CLAUDE.md`:
@@ -44,7 +43,7 @@ A `git pull` updates the mod. The app does not hot-reload a linked mod, so close
 
 ## Use it
 
-In a tab with a Claude Code agent, press **Ctrl-f i** (or pick **Agent timeline** in the command palette). The pane opens to the right and follows the agent: in a tab with several, the one whose pane you focus. **Ctrl-f Shift-i** closes it from any pane; `q` closes it from inside.
+In a tab with a Claude Code agent, press **Ctrl-f i** (or pick **Agent timeline** in the command palette). The pane opens to the right and follows the agent: in a tab with several, the one whose pane you focus. **Ctrl-f i** again closes it from any pane of the tab, and `q` from inside. Herdr has no command that toggles a pane, so the key opens the mod as an invisible popup that opens or closes the pane and goes at once.
 
 | Key | Does |
 | --- | --- |

@@ -1,6 +1,5 @@
 {
   "global": {
-    "ctrl-f i": { "command": "pane.split", "args": { "direction": "right", "mod": "timeline" } },
-    "ctrl-f shift-i": "timeline.close"
+    "ctrl-f i": "mod.open:timeline"
   }
 }
