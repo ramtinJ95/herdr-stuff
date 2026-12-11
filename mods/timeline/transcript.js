@@ -28,7 +28,7 @@ export function promptText(content) {
 }
 
 /** The person's prompt as an event, from its message content (a string, or parts). */
-function prompt(at, content) {
+export function prompt(at, content) {
   const raw = promptText(content);
   if (raw === null) return null;
   // A pasted image stands in the text as "[Image #1]": the row says how many instead.
@@ -98,15 +98,15 @@ const eventKey = (e) => `${e.kind}|${e.at}|${"id" in e ? e.id : "text" in e ? e.
 /**
  * The events read so far, with the new lines added. Events keep the order they were written in; the title is the
  * latest the transcript gave. A line already read is not added again: the first read can overlap the next (READ).
- * `limit` keeps memory bounded on a session that ran for weeks: the oldest go first.
+ * `parse` reads a line of the agent's harness (harness.js): Claude Code's by default. `limit` keeps memory bounded on
+ * a session that ran for weeks: the oldest go first.
+ * @param {(line: string) => Event | Event[] | null} parse
  */
-export function addLines(feed, lines, limit = 4000) {
+export function addLines(feed, lines, parse = parseLine, limit = 4000) {
   let { title } = feed;
   const events = [...feed.events];
   const recent = new Set(events.slice(-200).map(eventKey));
-  for (const line of lines) {
-    const e = parseLine(line);
-    if (e === null) continue;
+  for (const e of lines.flatMap((line) => parse(line) ?? [])) {
     if (e.kind === "title") title = e.text;
     else if (!recent.has(eventKey(e))) {
       recent.add(eventKey(e));
