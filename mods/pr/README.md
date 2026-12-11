@@ -26,11 +26,10 @@ You need the Herdr app and the [GitHub CLI](https://cli.github.com) (`gh`), logg
    ln -s "$PWD/herdr-stuff/mods/pr" ~/.config/herdr-app/mods/pr
    ```
 
-2. Add its two keys to the `global` section of `~/.config/herdr-app/keys.json`, keeping any key you already use:
+2. Add its key to the `global` section of `~/.config/herdr-app/keys.json`, keeping any key you already use:
 
    ```json
-   "ctrl-f o": { "command": "pane.split", "args": { "direction": "right", "mod": "pr" } },
-   "ctrl-f shift-o": "pr.close"
+   "ctrl-f o": "mod.open:pr"
    ```
 
 3. For syntax colours in the diffs, install the colour helper's one package. It needs `node`, and takes 49 MB in a folder git ignores. Without it the pane works the same and its diffs are plain.
@@ -43,7 +42,7 @@ A `git pull` updates the mod. The app does not hot-reload a linked mod, so close
 
 ## Use it
 
-**Open it.** In a terminal whose folder is on a branch with a pull request, press **Ctrl-f o** (or pick **Pull request** in the command palette). The pane opens to the right and has the keyboard. It follows its tab: focus another terminal, or change branch, and it shows that branch's pull request. **Ctrl-f Shift-o** closes it from any pane; `q` closes it from inside.
+**Open it.** In a terminal whose folder is on a branch with a pull request, press **Ctrl-f o** (or pick **Pull request** in the command palette). The pane opens to the right and has the keyboard. It follows its tab: focus another terminal, or change branch, and it shows that branch's pull request. **Ctrl-f o** again closes it from any pane of the tab, and `q` from inside. Herdr has no command that toggles a pane, so the key opens the mod as an invisible popup that opens or closes the pane and goes at once.
 
 **Read the headline.** The first lines say where the pull request stands and the one thing that matters now: checks running and how many are done, a required check failing, waiting for review, conflicts, ready to merge.
 

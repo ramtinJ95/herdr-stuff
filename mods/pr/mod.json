@@ -2,5 +2,20 @@
   "place": "none",
   "title": "Pull request",
   "focusable": true,
-  "palette": [{ "title": "Pull request", "command": "pane.split", "args": { "direction": "right", "mod": "pr" }, "words": "pr ci checks github merge" }]
+  "palette": [
+    {
+      "title": "Pull request",
+      "command": "mod.open",
+      "args": {
+        "name": "pr"
+      },
+      "words": "pr ci checks github merge toggle"
+    }
+  ],
+  "overlay": {
+    "kind": "popup",
+    "width": 1,
+    "height": 1,
+    "frame": "none"
+  }
 }

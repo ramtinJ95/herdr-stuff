@@ -1,4 +1,4 @@
-import { View } from "gpui-kit";
+import { View, div } from "gpui-kit";
 import { InputState, ScrollHandle, VirtualListScrollHandle } from "gpui-base";
 import { checking, closeOverlay, focused, hc, nextCommand, openOverlay, panes, props, run, setShared, settings, shared, spaces } from "herdr";
 import { replyArgs, resolveArgs, reviewArgs } from "./query.js";
@@ -63,12 +63,30 @@ const NOTHING = new Set();
 const freshLook = (first) =>
   ({ selected: first?.selected ?? null, folds: new Map(), expanded: first !== null, merge: IDLE, reading: first?.reading ?? null, notice: null, diffs: null, laid: null, listed: null });
 
+/**
+ * Ctrl-f o: the pane closed in the tab shown when it is open there, else opened beside the focused pane. Herdr has no
+ * command that toggles a pane, so the key opens this mod as an invisible popup that does it and closes. Closing goes
+ * through the pane's own `close`, which waits for what is on its way to GitHub or the agent.
+ */
+function togglePane(overlay) {
+  closeOverlay(overlay);
+  const tab = focused()?.tab;
+  if (panes().some((p) => p.mod === "pr" && p.tab === tab)) run("pr.close");
+  else run("pane.split", { direction: "right", mod: "pr" });
+}
+
 export default class PullRequest extends View {
   init(_props, cx) {
     // Set by the first draw: a pane is drawn only while its tab is the one shown, and init also runs for a pane in another tab.
     /** @type {string | null} */
     this.tab = null;
     const { replay = null, pr = null, overlay = null, follow = null } = props() ?? {};
+    // Opened by `mod.open` (Ctrl-f o) with nothing to show: only the toggle, which opens or closes the pane and goes.
+    this.toggling = overlay !== null && pr === null && replay === null;
+    if (this.toggling) {
+      if (!checking()) cx.timer.after(0, () => togglePane(overlay));
+      return;
+    }
     /** The window this copy floats in, when a pane opened it there with `w`; null in a pane. @type {string | null} */
     this.overlay = overlay;
     /** The terminal pane this one follows in its tab. */
@@ -760,6 +778,7 @@ export default class PullRequest extends View {
   }
 
   render(cx) {
+    if (this.toggling) return div();
     if (this.tab === null) this.opened(cx);
     this.track(cx);
     return drawPane(this, Date.now());
