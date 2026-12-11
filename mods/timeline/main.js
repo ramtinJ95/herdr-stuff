@@ -1,9 +1,10 @@
 // The timeline pane: what the Claude Code agent in its tab has been doing, as an info card on top and the session's
 // turns and screenshots under it. It follows its tab's agent, reads the agent's transcript where the agent runs, and
-// reads only while it is in view. Opened with `compare` in its props, the mod is the compare dialog instead.
+// reads only while it is in view. Opened with `compare` in its props, the mod is the compare dialog instead; opened
+// with `mod.open` (Ctrl-f i), it is only the toggle, which opens or closes the pane in the tab shown and goes.
 
-import { View } from "gpui-kit";
-import { agents, checking, focused, nextCommand, openOverlay, panes, props, run, settings, spaces, window } from "herdr";
+import { View, div } from "gpui-kit";
+import { agents, checking, closeOverlay, focused, nextCommand, openOverlay, panes, props, run, settings, spaces, window } from "herdr";
 import { addLines, build, linksOf, refsOf } from "./transcript.js";
 import { slices } from "./timeline.js";
 import { SCHEMA, due, parseCard, promptFor } from "./card.js";
@@ -43,11 +44,17 @@ const stored = (key) => {
 export default class Timeline extends View {
   init(_props, cx) {
     this.handle = cx.focus_handle();
+    this.toggling = false;
     if (props()?.compare !== undefined) {
       this.compare = new Compare(cx);
       return;
     }
     this.compare = null;
+    if (props()?.overlay !== undefined) {
+      this.toggling = true;
+      if (!checking()) cx.timer.after(0, () => this.togglePane(props().overlay));
+      return;
+    }
     /** Set by the first draw: a pane is drawn only while its tab is shown, and init runs for one in another tab too. */
     this.tab = null;
     /** The agent followed, its machine (null: this computer), and where its transcript is. */
@@ -607,6 +614,18 @@ export default class Timeline extends View {
     cx.notify();
   }
 
+  /**
+   * Ctrl-f i: the timeline closed in the tab shown when it is open there, else opened beside the focused pane. Herdr
+   * has no command that toggles a pane, so the key opens this mod as an invisible popup that does it and closes.
+   */
+  togglePane(overlay) {
+    closeOverlay(overlay);
+    const tab = focused()?.tab;
+    const open = panes().filter((p) => p.mod === "timeline" && p.tab === tab);
+    if (open.length === 0) run("pane.split", { direction: "right", mod: "timeline" });
+    for (const p of open) run("pane.close", { pane: p.pane });
+  }
+
   /** Closes this pane: the focused one of this mod in its tab, else the first. */
   closePane() {
     const mine = panes().filter((p) => p.mod === "timeline" && p.tab === this.tab);
@@ -629,6 +648,7 @@ export default class Timeline extends View {
   }
 
   render(cx) {
+    if (this.toggling) return div();
     if (this.compare !== null) return this.compare.render();
     if (this.tab === null) this.opened(cx);
     return drawPane(this);
