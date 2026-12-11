@@ -1,0 +1,6 @@
+{
+  "place": "none",
+  "title": "Timeline",
+  "focusable": true,
+  "palette": [{ "title": "Agent timeline", "command": "pane.split", "args": { "direction": "right", "mod": "timeline" }, "words": "timeline claude session summary screenshots shots" }]
+}
