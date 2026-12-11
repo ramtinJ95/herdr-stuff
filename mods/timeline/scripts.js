@@ -117,3 +117,49 @@ while [ $# -ge 2 ]; do
   printf '%s\t%s\n' "$name" "$(file -b "$dest/$name" | head -n 1)"
 done
 `;
+
+/**
+ * The lines a task's details read its evidence from (evidence.js): tool calls, commands' results, tools' failures, and
+ * the reports of agents work was handed to. Args: the transcript's path, then pairs of ISO times, the stretches the task was worked in
+ * (UTC, as the transcript writes them; source.js stretches each one's end so a result that comes late is caught).
+ * Reports are kept from any time: one comes back whenever the agent finishes. A line over 256 KB (a whole file written)
+ * is left out.
+ */
+export const DETAIL = String.raw`
+f=$1; shift
+if [ ! -f "$f" ]; then echo "No transcript at $f" >&2; exit 3; fi
+if command -v rg >/dev/null 2>&1; then
+  pick() { rg -F --no-config -e '"type":"tool_use"' -e '"toolUseResult":{"stdout"' -e '"is_error":true' -e '<agent_report' "$1"; }
+  keep() { rg --no-config '^\{"parentUuid'; }
+else
+  pick() { LC_ALL=C grep -F -e '"type":"tool_use"' -e '"toolUseResult":{"stdout"' -e '"is_error":true' -e '<agent_report' "$1"; }
+  keep() { LC_ALL=C grep -E '^\{"parentUuid'; }
+fi
+pick "$f" | keep | sed -E 's/"data":"[^"]{255,}"/"data":""/g' | awk -v spans="$*" '
+  BEGIN { n = split(spans, w, " ") }
+  length($0) > 262144 { next }
+  /<agent_report/ { print; next }
+  {
+    if (!match($0, /"timestamp":"[^"]*"/)) next
+    at = substr($0, RSTART + 13, RLENGTH - 14)
+    for (i = 1; i < n; i += 2) if (at >= w[i] && at < w[i + 1]) { print; next }
+  }'
+exit 0
+`;
+
+/**
+ * The commits among some words that may be hashes. Args: the repository's folder, then the words. Prints
+ * `<short hash>\t<commit time in seconds>\t<commits before it>\t<subject>` for each that names a commit, nothing
+ * outside a repository. The count orders commits made in the same second, as a script makes them.
+ */
+export const COMMITS = String.raw`
+cd "$1" 2>/dev/null || exit 0
+shift
+[ $# -gt 0 ] || exit 0
+set -- $(for h in "$@"; do printf '%s^{commit}\n' "$h"; done | git cat-file --batch-check='%(objectname)' 2>/dev/null | grep -E '^[0-9a-f]{40}$' | sort -u)
+[ $# -gt 0 ] || exit 0
+for c in "$@"; do
+  git show -s --format="%h%x09%ct%x09$(git rev-list --count "$c")%x09%s" "$c" 2>/dev/null
+done
+exit 0
+`;
