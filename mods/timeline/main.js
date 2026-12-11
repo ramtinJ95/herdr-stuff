@@ -1,4 +1,4 @@
-// The timeline pane: what the Claude Code agent in its tab has been doing, as an info card on top and the session's
+// The timeline pane: what the agent in its tab (Claude Code, Pi or Antigravity) has been doing, as an info card on top and the session's
 // turns and screenshots under it. It follows its tab's agent, reads the agent's transcript where the agent runs, and
 // reads only while it is in view. Opened with `compare` in its props, the mod is the compare dialog instead; opened
 // with `mod.open` (Ctrl-f i), it is only the toggle, which opens or closes the pane in the tab shown and goes.
@@ -10,7 +10,8 @@ import { slices } from "./timeline.js";
 import { SCHEMA, due, parseCard, promptFor } from "./card.js";
 import { askModel, commitsNamed, listShots, locate, projectAt, readDetail, readFrom } from "./source.js";
 import { current, emptyLedger, mergeTasks, setDone, unfiled } from "./tasks.js";
-import { commitsOf, evidence, recordsOf, segmentsOf } from "./evidence.js";
+import { commitsOf, evidence, segmentsOf } from "./evidence.js";
+import { HARNESSES, harnessOf } from "./harness.js";
 import { DETAIL_SCHEMA, detailPrompt, parseDetail, turnsOf } from "./details.js";
 import { drawPane } from "./draw.js";
 import { Compare } from "./compare.js";
@@ -19,7 +20,7 @@ const TICK_MS = 2_500;
 /** How often the pane asks again where the transcript is (a /clear starts another), and lists the shots. */
 const LOCATE_MS = 15_000;
 const SHOTS_MS = 6_000;
-/** A failed card is not tried again for this long unless asked: claude may be logged out. */
+/** A failed card is not tried again for this long unless asked: the agent's CLI may be logged out. */
 const RETRY_MS = 5 * 60_000;
 /** A card at least this old is written again once the agent stops with prompts the tasks have not taken in. */
 const IDLE_REWRITE_MS = 5 * 60_000;
@@ -31,7 +32,6 @@ const COMMANDS = new Set(["timeline", "shots", "summarize", "compare", "clear", 
 /** What the compare dialog needs of a shot: props are stored, so not the whole listing. */
 const light = (s) => ({ name: s.name, image: s.image, title: s.title, note: s.note, at: s.at, size: s.size });
 const errorText = (thrown) => (thrown instanceof Error ? thrown.message : String(thrown));
-const isClaude = (a) => a.app === "claude-code" || /claude/i.test(a.program?.name ?? "");
 const emptyFeed = () => ({ title: null, events: [] });
 const stored = (key) => {
   try {
@@ -57,8 +57,9 @@ export default class Timeline extends View {
     }
     /** Set by the first draw: a pane is drawn only while its tab is shown, and init runs for one in another tab too. */
     this.tab = null;
-    /** The agent followed, its machine (null: this computer), and where its transcript is. */
+    /** The agent followed, its harness (harness.js), its machine (null: this computer), and where its transcript is. */
     this.agent = null;
+    this.followed = null;
     this.machine = null;
     this.source = null;
     this.feed = emptyFeed();
@@ -121,9 +122,9 @@ export default class Timeline extends View {
     return !panes().some((p) => p.tab === this.tab && p.zoomed && p.mod !== "timeline");
   }
 
-  /** The Claude Code agent this pane follows: the focused pane's, else the one it followed, else the tab's first. */
+  /** The agent this pane follows: the focused pane's, else the one it followed, else the tab's first. */
   pickAgent() {
-    const mine = agents().filter((a) => a.tab === this.tab && isClaude(a));
+    const mine = agents().filter((a) => a.tab === this.tab && harnessOf(a) !== null);
     if (mine.length === 0) return null;
     const pane = panes().find((p) => p.tab === this.tab && p.focused && p.terminal);
     const chosen = mine.find((a) => a.pane === pane?.pane) ?? mine.find((a) => a.address === this.agent) ?? mine[0];
@@ -131,9 +132,14 @@ export default class Timeline extends View {
     const cwd = panes().find((p) => p.pane === chosen.pane)?.cwd ?? null;
     const tab = spaces().flatMap((s) => s.tabs).find((t) => t.id === this.tab);
     return {
-      address: chosen.address, machine, cwd, status: chosen.status, since: chosen.since, several: mine.length > 1,
+      address: chosen.address, machine, cwd, status: chosen.status, since: chosen.since, several: mine.length > 1, harness: harnessOf(chosen),
       name: chosen.pane_name ?? (chosen.title || tab?.name) ?? chosen.address,
     };
+  }
+
+  /** The harness of the agent followed: how its transcript is read and who writes its card. */
+  harness() {
+    return this.followed ?? HARNESSES.claude;
   }
 
   /** Which agent the pane follows, said only when the tab has several to tell apart. */
@@ -187,8 +193,9 @@ export default class Timeline extends View {
       this.agent = null;
       return;
     }
-    if (a.address !== this.agent) {
+    if (a.address !== this.agent || a.harness !== this.followed) {
       this.agent = a.address;
+      this.followed = a.harness;
       this.machine = a.machine;
       this.source = null;
       this.lastLocate = 0;
@@ -197,7 +204,7 @@ export default class Timeline extends View {
     const now = Date.now();
     if (this.source === null || now - this.lastLocate > LOCATE_MS) {
       this.lastLocate = now;
-      const found = await locate(a);
+      const found = await locate(a, a.harness);
       if (found.path !== this.source?.path) this.forget(found.path, false);
       this.source = found;
       if (found.cwd !== this.projectCwd) {
@@ -210,12 +217,12 @@ export default class Timeline extends View {
       }
     }
     if (this.source.path !== null) {
-      let read = await readFrom(this.source.path, this.offset, a.machine);
+      let read = await readFrom(a.harness, this.source.path, this.offset, a.machine);
       if (read.size < this.offset) {
         this.forget(this.source.path, true);
-        read = await readFrom(this.source.path, 0, a.machine);
+        read = await readFrom(a.harness, this.source.path, 0, a.machine);
       }
-      if (read.lines.length > 0) this.feed = addLines(this.feed, read.lines);
+      if (read.lines.length > 0) this.feed = addLines(this.feed, read.lines, a.harness.events);
       if (read.named.some((n) => !this.named.has(n))) this.named = new Set([...this.named, ...read.named]);
       this.offset = read.size;
     }
@@ -286,12 +293,12 @@ export default class Timeline extends View {
     cx.notify();
   }
 
-  /** The card shown: Haiku's, and Claude Code's own title and latest recap for what it lacks. */
+  /** The card shown: the model's, and the session's own title and latest recap (Claude Code's) for what it lacks. */
   cardShown() {
     return { card: this.card, title: this.feed.title, recap: this.model().recap?.text ?? null };
   }
 
-  /** The links on the card: those Haiku picked, with their labels, else the latest shared. */
+  /** The links on the card: those the model picked, with their labels, else the latest shared. */
   cardLinks() {
     const all = this.model().links;
     if (this.card === null || this.card.links.length === 0) return all.slice(0, 3).map((l) => ({ ...l, label: "" }));
@@ -331,11 +338,12 @@ export default class Timeline extends View {
     this.cardAsk = ask;
     cx.notify();
     const offered = unfiled(this.ledger, m.rows);
-    const prompt = promptFor({ rows: m.rows, links: m.links, card: this.card, title: this.feed.title, status: this.pickAgent()?.status ?? null, ledger: this.ledger, offered });
+    const h = this.harness();
+    const prompt = promptFor({ rows: m.rows, links: m.links, card: this.card, title: this.feed.title, status: this.pickAgent()?.status ?? null, ledger: this.ledger, offered, speaker: h.speaker });
     cx.spawn(async (cx) => {
       let reply, error = null;
       try {
-        reply = parseCard(await askModel(prompt, SCHEMA), { prompts: m.prompts, now: Date.now(), links: m.links });
+        reply = parseCard(await askModel(h, prompt, SCHEMA), { prompts: m.prompts, now: Date.now(), links: m.links });
       } catch (e) {
         error = errorText(e);
       }
@@ -492,11 +500,12 @@ export default class Timeline extends View {
     const path = this.source.path;
     const { machine } = this;
     const cwd = this.source.cwd;
+    const h = this.harness();
     detail.reading = true;
     cx.spawn(async (cx) => {
       let ev = null, error = null;
       try {
-        const records = (await readDetail(path, segments, machine)).flatMap(recordsOf);
+        const records = h.records(await readDetail(h, path, segments, machine));
         const found = evidence(records, segments);
         ev = { ...found, commits: commitsOf(await commitsNamed(cwd, found.hashes, machine), segments) };
       } catch (e) {
@@ -524,7 +533,8 @@ export default class Timeline extends View {
     const rows = this.model().rows;
     const turns = turnsOf(rows, segments);
     const prompts = task.prompts.map((at) => ({ at, text: rows.find((r) => r.kind === "you" && r.at === at)?.text ?? "" }));
-    const prompt = detailPrompt({ title: task.title, prompts, turns, evidence: state.evidence, commits: state.evidence.commits });
+    const h = this.harness();
+    const prompt = detailPrompt({ title: task.title, prompts, turns, evidence: state.evidence, commits: state.evidence.commits, speaker: h.speaker });
     const key = this.detailKey(task);
     const ask = {};
     this.writes.set(key, ask);
@@ -532,7 +542,7 @@ export default class Timeline extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const written = parseDetail(await askModel(prompt, DETAIL_SCHEMA), { turns, prompts: task.prompts, done: task.done, now: Date.now() });
+        const written = parseDetail(await askModel(h, prompt, DETAIL_SCHEMA), { turns, prompts: task.prompts, done: task.done, now: Date.now() });
         if (this.writes.get(key) === ask) localStorage.setItem(key, JSON.stringify(written));
       } catch (e) {
         if (this.detail === state) state.writeError = errorText(e);

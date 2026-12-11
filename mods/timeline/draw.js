@@ -96,7 +96,7 @@ function notice(t, s, headline, lines, tone = "idle") {
 
 function placeholder(app, t, s) {
   switch (app.phase) {
-    case "none": return notice(t, s, "No Claude Code agent in this tab", ["The timeline follows the Claude Code agent in its tab. Start one, or open the pane in a tab that has one."]);
+    case "none": return notice(t, s, "No agent in this tab", ["The timeline follows the Claude Code, Pi or Antigravity agent in its tab. Start one, or open the pane in a tab that has one."]);
     case "locating": return notice(t, s, "Finding the agent's transcript", [], "working");
     case "empty": return notice(t, s, "Nothing to show yet", ["The session's transcript starts with its first prompt."]);
     default: return null;
@@ -136,7 +136,7 @@ function card(app, t, s) {
   const state = app.cardState;
   const live = app.live();
   const working = live?.status === "working";
-  // Claude has said more since the card was written: the live line says how old the card is.
+  // The agent has said more since the card was written: the live line says how old the card is.
   const lastSaid = m.rows.findLast((r) => r.kind === "claude")?.at ?? 0;
   const lines = [];
   const status = liveLine(t, s, live, card !== null && lastSaid > card.at ? card.at : null);
@@ -173,11 +173,12 @@ function card(app, t, s) {
         .child(div().flex_none().text_size(small(s)).text_color(t.dim).child(clock(l.at)))))));
   }
   const left = card === null ? 0 : Math.max(1, EVERY - (m.prompts - card.prompts));
-  const tip = card !== null ? `Written by Sonnet at ${clock(card.at)}, again after ${left} more ${left === 1 ? "prompt" : "prompts"} or when the agent stops. Click to write it now (r).`
-    : "Claude Code's own title and recap until Sonnet writes the card. Click to write it now (r).";
+  const { writer, speaker } = app.harness();
+  const tip = card !== null ? `Written by ${writer} at ${clock(card.at)}, again after ${left} more ${left === 1 ? "prompt" : "prompts"} or when the agent stops. Click to write it now (r).`
+    : `The session's own title${speaker === "Claude" ? " and recap" : ""} until ${writer} writes the card. Click to write it now (r).`;
   const refresh = div().id("summarize").cursor_pointer().p(4).rounded(5).tooltip(tip).hover((el) => el.bg(t.hover)).on_click((_e, cx) => app.summarize(cx, true))
     .child(icon("refresh", 15, state.running ? t.accent : t.dim).when(state.running, (el) => el.spin(1200)));
-  const foot = state.running ? ["Sonnet is writing the card…", t.dim] : state.error !== null ? [`The card was not written: ${state.error}`, t.ansi1] : null;
+  const foot = state.running ? [`${writer} is writing the card…`, t.dim] : state.error !== null ? [`The card was not written: ${state.error}`, t.ansi1] : null;
   return v_flex().m(14).mb(6).p(14).gap(10).rounded(10).border(1).border_color(t.border).bg(t.surface)
     .child(h_flex().gap(10)
       .child(badge(t, "target", t.accent, "What this session is working on"))
@@ -303,11 +304,12 @@ function detailsView(app, t, s, shown) {
   const did = [];
   if (written !== null) did.push(div().child(written.did));
   const later = written === null ? 0 : n - written.prompts.length;
-  const note = writing ? ["Sonnet is writing this…", t.dim]
+  const { writer } = app.harness();
+  const note = writing ? [`${writer} is writing this…`, t.dim]
     : state.writeError !== null ? [`It was not written: ${state.writeError}`, t.ansi1]
     : written === null ? ["Written when the task is finished, or now:", t.dim]
-    : fresh ? [`Sonnet · ${clock(written.at)}`, t.dim]
-    : [`Sonnet · ${clock(written.at)}, before the task's latest ${later <= 0 ? "change" : `${later} ${later === 1 ? "prompt" : "prompts"}`}`, t.ansi3];
+    : fresh ? [`${writer} · ${clock(written.at)}`, t.dim]
+    : [`${writer} · ${clock(written.at)}, before the task's latest ${later <= 0 ? "change" : `${later} ${later === 1 ? "prompt" : "prompts"}`}`, t.ansi3];
   did.push(h_flex().gap(8).items_center().text_size(small(s)).text_color(note[1]).child(note[0])
     .when(!writing && !state.reading && (written === null || !fresh || state.writeError !== null),
       (el) => el.child(action(t, s, "details-write", written === null ? "Write now" : "Write again", (cx) => app.writeNow(cx)))));
@@ -423,7 +425,8 @@ function row(app, t, s, sl) {
 }
 
 function turnRow(app, t, s, r, open) {
-  const who = { you: ["You", t.foreground], claude: ["Claude", t.muted], ask: ["Claude asked", t.ansi1] }[r.kind];
+  const { speaker } = app.harness();
+  const who = { you: ["You", t.foreground], claude: [speaker, t.muted], ask: [`${speaker} asked`, t.ansi1] }[r.kind];
   const images = r.kind === "you" ? r.images : 0;
   const head = h_flex().id(`row-${r.key}`).gap(8).px(4).cursor_pointer().min_w(0).rounded(4).hover((el) => el.bg(t.hover))
     .on_click((_e, cx) => app.toggle(r.key, cx))
@@ -434,7 +437,7 @@ function turnRow(app, t, s, r, open) {
     .when(r.kind === "claude" && r.more > 0, (el) => el.child(chip(t, s, `+${r.more}`)))
     .when(r.kind === "ask" && r.waiting, (el) => el.child(div().flex_none().px(7).rounded(9).bg(tint(t.ansi1, "26")).text_size(small(s)).text_color(t.ansi1).child("waiting on you")));
   if (!open) return head;
-  // Open: what Claude said earlier in the turn a line each, and the last of it, or the prompt or question, whole.
+  // Open: what the agent said earlier in the turn a line each, and the last of it, or the prompt or question, whole.
   const earlier = r.kind === "claude" ? r.all.slice(0, -1) : [];
   const whole = r.kind === "claude" ? r.all[r.all.length - 1] : r.text;
   return v_flex().gap(6).pb(4).child(head)

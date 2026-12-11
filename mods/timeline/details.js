@@ -1,7 +1,7 @@
 // A task's details as the model writes them: what was done, in a few sentences, and the decisions taken on the way,
-// each tied to the turn of Claude's it came from. The model reads the task's prompts and what Claude said while it was
+// each tied to the agent's turn it came from. The model reads the task's prompts and what the agent said while it was
 // worked on; it is not asked whether the work works, which the evidence shows from what ran (evidence.js). Pure, so
-// Node tests it; source.js runs claude.
+// Node tests it; source.js runs the agent's CLI.
 
 import { clock } from "./timeline.js";
 
@@ -50,14 +50,15 @@ function evidenceLines(ev, commits) {
 
 /**
  * What the model is asked about a task: its prompts, Claude's turns while it was worked on (numbered), and the evidence.
- * @param {{ title: string, prompts: { at: number, text: string }[], turns: { n: number, at: number, text: string }[], evidence: any, commits: any[] }} input
+ * `speaker` is what the agent is called (harness.js).
+ * @param {{ title: string, prompts: { at: number, text: string }[], turns: { n: number, at: number, text: string }[], evidence: any, commits: any[], speaker?: string }} input
  */
-export function detailPrompt({ title, prompts, turns, evidence, commits }) {
+export function detailPrompt({ title, prompts, turns, evidence, commits, speaker = "Claude" }) {
   return [
-    "A person asked their coding agent, Claude, for a piece of work. Read what they asked and what Claude said while working on it, and write the task's details for the person to look back on.",
+    `A person asked their coding agent, ${speaker}, for a piece of work. Read what they asked and what ${speaker} said while working on it, and write the task's details for the person to look back on.`,
     "",
     "- did: what was done, in 2 to 4 plain sentences: what was built or changed or answered, and where it ended up. Name files, commands or numbers when they help. Do not say that the work was tested, verified or works: the evidence below is shown to the person on its own, from what ran.",
-    `- decisions: up to ${DECISIONS} choices made on the way that the person may want to know or undo later: something done one way rather than another, left out, or kept on purpose, each one sentence with its reason ("Kept offered prompts as seen, so a thank-you does not rewrite the card forever"). turn: the number of Claude's turn where it was decided or said. Leave out what is not a choice. [] if there were none.`,
+    `- decisions: up to ${DECISIONS} choices made on the way that the person may want to know or undo later: something done one way rather than another, left out, or kept on purpose, each one sentence with its reason ("Kept offered prompts as seen, so a thank-you does not rewrite the card forever"). turn: the number of ${speaker}'s turn where it was decided or said. Leave out what is not a choice. [] if there were none.`,
     "",
     "Write plainly, in the conversation's own terms. No markdown.",
     "",
@@ -66,23 +67,20 @@ export function detailPrompt({ title, prompts, turns, evidence, commits }) {
     "What the person asked, oldest first:",
     prompts.map((p) => `[${clock(p.at)}] ${clip(flat(p.text), 1_200) || "(an image)"}`).join("\n"),
     "",
-    "What ran (from the transcript, not Claude's words):",
+    `What ran (from the transcript, not ${speaker}'s words):`,
     evidenceLines(evidence, commits),
     "",
-    "What Claude said while working on it, oldest first:",
+    `What ${speaker} said while working on it, oldest first:`,
     turns.length === 0 ? "(nothing)" : turns.map((t) => `#${t.n} [${clock(t.at)}] ${t.text}`).join("\n"),
   ].join("\n");
 }
 
 /**
- * The details in `claude -p --output-format json`'s reply. A decision that names no turn the model was shown is
- * dropped, so each one shown has the time it was taken. Throws with what went wrong.
+ * The details in the model's reply (the object harness.js read from its CLI's output). A decision that names no turn
+ * the model was shown is dropped, so each one shown has the time it was taken. Throws when the reply has none.
  * @returns {Detail}
  */
-export function parseDetail(stdout, { turns, prompts, done, now }) {
-  const reply = JSON.parse(stdout);
-  if (reply.is_error === true) throw new Error(flat(String(reply.result ?? reply.subtype ?? "claude failed")));
-  const d = reply.structured_output;
+export function parseDetail(d, { turns, prompts, done, now }) {
   if (d === null || typeof d !== "object" || typeof d.did !== "string" || d.did.trim() === "") throw new Error("The model's reply had no details in it");
   const at = new Map(turns.map((t) => [t.n, t.at]));
   const decisions = (Array.isArray(d.decisions) ? d.decisions : []).flatMap((x) => {

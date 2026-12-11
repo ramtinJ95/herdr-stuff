@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { detailPrompt, parseDetail, turnsOf } from "./details.js";
+import { HARNESSES } from "./harness.js";
 
 const T = (hhmm) => Date.parse(`2026-12-10T${hhmm}:00.000Z`);
 const claude = (hhmm, ...all) => ({ kind: "claude", at: T(hhmm), all, text: all.at(-1) });
@@ -29,9 +30,9 @@ test("the prompt names the task, its prompts, what ran and the numbered turns", 
 
 test("the reply: decisions keep the time of the turn they cite, the rest are dropped", () => {
   const turns = [{ n: 1, at: T("17:05"), text: "" }, { n: 2, at: T("17:45"), text: "" }];
-  const reply = (d) => JSON.stringify({ is_error: false, structured_output: d });
+  const reply = (d) => HARNESSES.claude.reply(JSON.stringify({ is_error: false, structured_output: d }));
   const got = parseDetail(reply({ did: "Built  it.", decisions: [{ text: "Kept A", turn: 2 }, { text: "Made up", turn: 9 }, { text: "", turn: 1 }] }), { turns, prompts: [T("17:00")], done: true, now: 5 });
   assert.deepEqual(got, { prompts: [T("17:00")], done: true, did: "Built it.", decisions: [{ text: "Kept A", at: T("17:45") }], at: 5 });
   assert.throws(() => parseDetail(reply({ did: "", decisions: [] }), { turns, prompts: 1, done: false, now: 0 }), /no details/);
-  assert.throws(() => parseDetail(JSON.stringify({ is_error: true, result: "Not logged in" }), { turns, prompts: 1, done: false, now: 0 }), /Not logged in/);
+  assert.throws(() => HARNESSES.claude.reply(JSON.stringify({ is_error: true, result: "Not logged in" })), /Not logged in/);
 });

@@ -5,10 +5,11 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { COMMITS, DETAIL, LOCATE, READ } from "./scripts.js";
+import { HARNESSES, detailArgs, readArgs } from "./harness.js";
 
 const run = (script, args, env = {}) => execFileSync("sh", ["-c", script, "sh", ...args], { env: { ...process.env, ...env }, encoding: "utf8", maxBuffer: 16 << 20 });
-const read = (path, offset) => {
-  const [size, ...rest] = run(READ, [path, String(offset)]).split("\n");
+const read = (path, offset, h = HARNESSES.claude) => {
+  const [size, ...rest] = run(READ, [path, String(offset), ...readArgs(h)]).split("\n");
   return { size: Number(size), lines: rest.slice(0, rest.indexOf("--shots--")).filter((l) => l !== "") };
 };
 
@@ -77,8 +78,42 @@ test("DETAIL keeps a task's tool calls and results by time, and agents' reports 
       huge: `{"parentUuid":"f","message":{"content":[{"type":"tool_use","name":"Write","input":{"content":"${"x".repeat(300_000)}"}}]},${at("17:08")}}`,
     };
     writeFileSync(f, Object.values(lines).join("\n") + "\n");
-    const out = run(DETAIL, [f, "2026-12-10T17:00:00.000Z", "2026-12-10T17:10:00.000Z"]).split("\n").filter(Boolean);
+    const out = run(DETAIL, [f, ...detailArgs(HARNESSES.claude, ["2026-12-10T17:00:00.000Z", "2026-12-10T17:10:00.000Z"])]).split("\n").filter(Boolean);
     assert.deepEqual(out, [lines.call, lines.result, lines.report]);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("READ and DETAIL keep Pi's and Antigravity's own lines, and Pi's latest name last", () => {
+  const dir = mkdtempSync(join(tmpdir(), "timeline-"));
+  try {
+    const pi = join(dir, "pi.jsonl");
+    const p = {
+      session: '{"type":"session","id":"s","timestamp":"2026-12-10T17:00:00.000Z"}',
+      name: '{"type":"session_info","id":"a","timestamp":"2026-12-10T17:00:00.000Z","name":"Dark mode"}',
+      you: '{"type":"message","id":"b","timestamp":"2026-12-10T17:01:00.000Z","message":{"role":"user","content":[{"type":"text","text":"go"}]}}',
+      call: '{"type":"message","id":"c","timestamp":"2026-12-10T17:02:00.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"x","name":"bash","arguments":{"command":"ls"}}],"stopReason":"toolUse"}}',
+      result: '{"type":"message","id":"d","timestamp":"2026-12-10T17:03:00.000Z","message":{"role":"toolResult","toolCallId":"x","content":[{"type":"text","text":"\\"role\\":\\"user\\""}]}}',
+      said: '{"type":"message","id":"e","timestamp":"2026-12-10T17:04:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"stopReason":"stop"}}',
+      late: '{"type":"custom_message","customType":"herdr-agent-event","content":"<herdr_agent_result name=\\"v\\"><task>x</task><response>ok</response></herdr_agent_result>","id":"f","timestamp":"2026-12-10T20:00:00.000Z"}',
+    };
+    writeFileSync(pi, Object.values(p).join("\n") + "\n");
+    assert.deepEqual(read(pi, 0, HARNESSES.pi).lines, [p.you, p.call, p.said, p.name]);
+    const window = ["2026-12-10T17:02:00.000Z", "2026-12-10T17:03:30.000Z"];
+    assert.deepEqual(run(DETAIL, [pi, ...detailArgs(HARNESSES.pi, window)]).split("\n").filter(Boolean), [p.call, p.result, p.late]);
+
+    const agy = join(dir, "agy.jsonl");
+    const a = {
+      you: '{"step_index":1,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-10T17:01:00Z","content":"<USER_REQUEST>\\ngo\\n</USER_REQUEST>"}',
+      call: '{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-10T17:02:00Z","tool_calls":[{"name":"run_command","args":{"CommandLine":"ls"}}]}',
+      result: '{"step_index":3,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-10T17:03:00Z","content":"Command exited with code 0."}',
+      answer: '{"step_index":4,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-10T17:05:00Z","content":"Created At: x\\nA1: Per account"}',
+      system: '{"step_index":5,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-12-10T17:06:00Z","content":"note"}',
+    };
+    writeFileSync(agy, Object.values(a).join("\n") + "\n");
+    assert.deepEqual(read(agy, 0, HARNESSES.agy).lines, [a.you, a.call, a.answer]);
+    assert.deepEqual(run(DETAIL, [agy, ...detailArgs(HARNESSES.agy, window)]).split("\n").filter(Boolean), [a.call, a.result]);
   } finally {
     rmSync(dir, { recursive: true });
   }

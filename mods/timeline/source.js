@@ -1,8 +1,10 @@
 // What the pane asks of the machines: where the agent's transcript is and what it gained, the project's screenshots and
-// their notes, and the model's card. Every call says what went wrong by throwing; main.js shows it in the pane.
+// their notes, and the model's card, each the way the agent's harness needs (harness.js). Every call says what went
+// wrong by throwing; main.js shows it in the pane.
 
 import { appHome, exec, hc, home, readTextFile, terminals } from "herdr";
-import { CACHE, COMMITS, DETAIL, GIT, LIST, LOCATE, READ } from "./scripts.js";
+import { CACHE, COMMITS, DETAIL, EXISTS, GIT, LIST, LOCATE, READ } from "./scripts.js";
+import { detailArgs, readArgs } from "./harness.js";
 import { IMAGE, cachedName, parseListing, projectOf, repoOf, shotsOf, sizeOf } from "./shots.js";
 
 /** Where shots are copied for Herdr to draw: `image()` takes paths inside the app's folder. */
@@ -12,12 +14,14 @@ const sh = (script, args, on, timeout = 30_000) => exec("sh", ["-c", script, "sh
 const failed = (what, r) => new Error(`${what}: ${(r.stderr || r.stdout).trim().split("\n").at(-1) || `exit ${r.code}`}`);
 
 /**
- * The transcript of the Claude session in a terminal, or null when there is none yet (a session that has not been sent
- * a prompt has no file). `cwd` is the pane's folder, used when the terminal does not say where Claude started.
+ * The transcript of the agent's session in a terminal, or null when there is none yet (a Claude Code session that has
+ * not been sent a prompt has no file). `cwd` is the pane's folder, used when the terminal does not say where the
+ * agent started. Pi and Antigravity name their transcript in the terminal's labels; Claude Code is found by its pid.
  * @param {{ address: string, machine: string | null, cwd: string | null }} agent
+ * @param {import("./harness.js").Harness} h
  */
-export async function locate({ address, machine, cwd }) {
-  const label = terminals().find((t) => t.address === address)?.labels?.["claude.session_id"] ?? "";
+export async function locate({ address, machine, cwd }, h) {
+  const labels = terminals().find((t) => t.address === address)?.labels ?? {};
   let pid = "", started = cwd ?? "";
   const got = await hc(["get", address, "--json"]);
   if (got.code === 0) {
@@ -25,7 +29,9 @@ export async function locate({ address, machine, cwd }) {
     if (fg?.pid) pid = String(fg.pid);
     if (fg?.cwd) started = fg.cwd;
   }
-  const r = await sh(LOCATE, [label, pid, started], machine);
+  const r = h.label === null
+    ? await sh(LOCATE, [labels["claude.session_id"] ?? "", pid, started], machine)
+    : await sh(EXISTS, [labels[h.label] ?? ""], machine);
   if (r.code !== 0) throw failed("Could not look for the transcript", r);
   return { path: r.stdout.trim() || null, cwd: started };
 }
@@ -34,8 +40,8 @@ export async function locate({ address, machine, cwd }) {
  * The transcript's size now, its lines since `offset`, and the screenshot files those bytes named (by file name). A
  * size below the offset means it was replaced.
  */
-export async function readFrom(path, offset, machine) {
-  const r = await sh(READ, [path, String(offset)], machine, 120_000);
+export async function readFrom(h, path, offset, machine) {
+  const r = await sh(READ, [path, String(offset), ...readArgs(h)], machine, 120_000);
   if (r.code !== 0) throw failed("Could not read the transcript", r);
   const [size, ...rest] = r.stdout.split("\n");
   const cut = rest.indexOf("--shots--");
@@ -51,9 +57,9 @@ const LATE_MS = 30 * 60_000;
  * The transcript lines a task's evidence is read from (evidence.js), from the stretches it was worked in.
  * @param {{ from: number, to: number }[]} segments
  */
-export async function readDetail(path, segments, machine) {
+export async function readDetail(h, path, segments, machine) {
   const iso = (ms) => new Date(ms).toISOString();
-  const r = await sh(DETAIL, [path, ...segments.flatMap((s) => [iso(s.from), iso(s.to + LATE_MS)])], machine, 60_000);
+  const r = await sh(DETAIL, [path, ...detailArgs(h, segments.flatMap((s) => [iso(s.from), iso(s.to + LATE_MS)]))], machine, 60_000);
   if (r.code !== 0) throw failed("Could not read the task's evidence", r);
   return r.stdout.split("\n").filter((l) => l !== "");
 }
@@ -107,21 +113,15 @@ export async function listShots(project, known) {
   });
 }
 
-/** The model that writes the card and the tasks' details. Pinned rather than the `sonnet` alias, so a new release does not change the card unasked. */
-export const MODEL = "claude-sonnet-5-5";
-
 /**
- * The model's reply to a prompt in the shape of `schema`, as `claude -p` prints it. It runs in a folder of its own,
- * with no settings, hooks, plugins, MCP servers or tools of the person's, and saves no session: it is not one of their
- * conversations.
+ * The model's reply to a prompt, in the shape of `schema`, through the agent's own CLI on this computer (harness.js
+ * says which model and how it is kept apart from the person's own work). It runs in an empty folder of its own.
+ * @param {import("./harness.js").Harness} h
  */
-export async function askModel(prompt, schema) {
+export async function askModel(h, prompt, schema) {
   const cwd = `${appHome()}/.timeline/card`;
   await exec("mkdir", ["-p", cwd]);
-  const r = await exec("claude", [
-    "-p", prompt, "--model", MODEL, "--output-format", "json", "--json-schema", JSON.stringify(schema),
-    "--no-session-persistence", "--setting-sources", "", "--strict-mcp-config", "--tools", "", "--disable-slash-commands",
-  ], { cwd, timeout: 120_000 });
-  if (r.code !== 0 && r.stdout.trim() === "") throw failed("claude -p failed", r);
-  return r.stdout;
+  const r = await exec(h.cli, h.argv(prompt, schema), { cwd, timeout: 120_000 });
+  if (r.code !== 0 && r.stdout.trim() === "") throw failed(`${h.cli} failed`, r);
+  return h.reply(r.stdout);
 }
