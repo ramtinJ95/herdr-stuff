@@ -306,7 +306,7 @@ export const HARNESSES = {
     reply: (stdout) => envelope(stdout, "claude"),
   },
   pi: {
-    id: "pi", name: "Pi", speaker: "Pi", writer: "Terra", app: "pi", cli: "pi", label: "pi.session_file",
+    id: "pi", name: "Pi", speaker: "Pi", writer: "Astra", app: "pi", cli: "pi", label: "pi.session_file",
     events: piEvents,
     records: piRecords,
     read: {
@@ -316,12 +316,12 @@ export const HARNESSES = {
       stamp: "timestamp",
     },
     detail: { pick: ['"type":"toolCall"', '"role":"toolResult"', "<agent_report", "<herdr_agent_result"], keep: String.raw`^\{"type":"(message|custom_message)"`, stamp: "timestamp" },
-    // The newest Terra Pi knows: 6.2 is not in its catalog yet.
-    model: "openai-codex/gpt-6.1-terra",
+    // Pinned so a new release does not change the card unasked.
+    model: "openai-codex/gpt-6.3-astra",
     // No session saved, and none of the person's tools, extensions, skills, templates, AGENTS.md files or MCP servers.
     // Pi has no JSON schema option: the schema is in the prompt and the object is read from the reply's text.
     argv: (p, schema) => [
-      "--print", "--model", "openai-codex/gpt-6.1-terra", "--thinking", "medium", "--no-session", "--no-tools", "--no-extensions",
+      "--print", "--model", "openai-codex/gpt-6.3-astra", "--thinking", "medium", "--no-session", "--no-tools", "--no-extensions",
       "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-themes", "--no-mcp", "--no-approve", "--offline", "--",
       `${p}\n\nReply with only a JSON object matching this JSON schema, nothing else:\n${JSON.stringify(schema)}`,
     ],

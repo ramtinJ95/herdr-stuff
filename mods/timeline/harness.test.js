@@ -140,7 +140,7 @@ test("the CLIs' replies: Claude's and Antigravity's JSON, Pi's text", () => {
   assert.deepEqual(HARNESSES.pi.reply('```json\n{"a": 1}\n```\n'), { a: 1 });
   assert.throws(() => HARNESSES.pi.reply("I cannot do that."), /no JSON/);
   const argv = HARNESSES.pi.argv("Write the card.", { type: "object" });
-  assert.ok(argv.includes("openai-codex/gpt-6.1-terra") && argv.includes("medium") && argv.includes("--no-session"));
+  assert.ok(argv.includes("openai-codex/gpt-6.3-astra") && argv.includes("medium") && argv.includes("--no-session"));
   assert.match(argv.at(-1), /^Write the card\.\n\nReply with only a JSON object matching this JSON schema/);
   const agyArgv = HARNESSES.agy.argv("Write the card.", { type: "object" });
   assert.deepEqual(agyArgv.slice(2, 6), ["--model", "gemini-4-neon-low", "--effort", "low"]);
